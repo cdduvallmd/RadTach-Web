@@ -8,7 +8,7 @@ import { checkForNewerBuild } from './utils/versionCheck';
 import type { SessionSummary } from './utils/sessionSummary';
 import Reports from './components/Reports';
 import { triggerGARAggregation } from './utils/garTrigger';
-import { calculateComboRvu, getBilateralRvu, sumTcRvu } from './utils/cptLookup';
+import { calculateComboRvu, getBilateralRvu, sumTcRvu, BILATERAL_MULTIPLIER } from './utils/cptLookup';
 import { lookupGpci } from './utils/gpciLookup';
 import type { GpciValues } from './utils/gpciLookup';
 import type { SidecarCommand, RvuSource } from './types/sidecar';
@@ -214,7 +214,7 @@ function RadTachInner() {
     'Complex Hx': 120,
     'Prior Surg Hx': 120,
     'CTA': 180,
-    'Bilateral': 0, // Special: multiplies par time and RVU by 1.5
+    'Bilateral': 0, // Special: par time ×1.5, RVU ×2 (BILATERAL_MULTIPLIER)
     'Vascular': 120 // +2 minutes
   };
 
@@ -536,9 +536,10 @@ function RadTachInner() {
       }
     });
 
-    // Apply Bilateral 1.5x multiplier last (matches typical wRVU bilateral/unilateral ratio)
+    // Bilateral counts both sides: 2× the RVU (owner's billing, 2026-12-07;
+    // was 1.5×). Par time keeps its own 1.5× (calculateParTime).
     if (hasBilateral) {
-      total *= 1.5;
+      total *= BILATERAL_MULTIPLIER;
     }
 
     // PVC: apply modality-only adjustments to the no-Sidecar path.
@@ -1818,7 +1819,7 @@ function RadTachInner() {
       const effectiveCpts = cpts.map((cpt, i) =>
         flags[i] ? getBilateralRvu(cptDatabase.entries, cpt, gpci).cpt : cpt
       );
-      const combo = calculateComboRvu(cptDatabase.entries, effectiveCpts, gpci);
+      const combo = calculateComboRvu(cptDatabase.entries, effectiveCpts, gpci, flags);
       rvu = combo.total;
       breakdown = combo.breakdown;
       cpts = effectiveCpts;
@@ -3473,7 +3474,7 @@ function RadTachInner() {
                         <li><span className="text-orange-400">Complex Hx:</span> +2:00</li>
                         <li><span className="text-orange-400">Prior Surg Hx:</span> +2:00</li>
                         <li><span className="text-orange-400">CTA:</span> +3:00 (+0.4 RVU for CT)</li>
-                        <li><span className="text-orange-400">Bilateral:</span> x1.5 total par time + RVU</li>
+                        <li><span className="text-orange-400">Bilateral:</span> x1.5 total par time, x2 RVU (exams without their own bilateral code)</li>
                         <li><span className="text-orange-400">Vascular:</span> +2:00</li>
                       </ul>
                     </div>

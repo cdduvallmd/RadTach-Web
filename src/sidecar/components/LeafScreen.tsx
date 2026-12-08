@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { CptEntry } from '../../types/cpt';
 import type { GpciValues } from '../../utils/gpciLookup';
 import { adjustedWorkRvu } from '../../utils/gpciLookup';
-import { getBilateralRvu } from '../../utils/cptLookup';
+import { getBilateralRvu, isNativeBilateral } from '../../utils/cptLookup';
 
 interface Props {
   cpt: string;
@@ -58,7 +58,8 @@ export default function LeafScreen({ cpt, entry, entries, gpci, aeTitle, onStart
           </div>
 
           {/* Bilateral toggle */}
-          {entry.bilateralEligible && (
+          {/* Not for codes that are already bilateral (e.g. hips bi, both knees) */}
+          {entry.bilateralEligible && !isNativeBilateral(cpt) && (
             <button
               onClick={() => setBilateral(!bilateral)}
               className={`w-full py-2.5 rounded-lg font-semibold text-sm transition-colors ${
@@ -67,7 +68,7 @@ export default function LeafScreen({ cpt, entry, entries, gpci, aeTitle, onStart
                   : 'bg-gray-800 text-gray-300 border border-gray-700'
               }`}
             >
-              {bilateral ? 'Bilateral (x1.5)' : 'Bilateral'}
+              {bilateral ? 'Bilateral (both sides)' : 'Bilateral'}
             </button>
           )}
 

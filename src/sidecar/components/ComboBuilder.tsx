@@ -26,7 +26,7 @@ export default function ComboBuilder({ exams, entries, gpci, aeTitle, comboModal
     return e.cpt;
   });
 
-  const { total, breakdown } = calculateComboRvu(entries, effectiveCpts, gpci);
+  const { total, breakdown } = calculateComboRvu(entries, effectiveCpts, gpci, exams.map(e => e.bilateral));
 
   return (
     <div className="min-h-screen bg-gray-900 flex flex-col">
