@@ -101,6 +101,34 @@
       "facPeRvu": 0.52,
       "mpRvu": 0.17
     },
+    "62328": {
+      "cpt": "62328",
+      "description": "Diagnostic Lumbar Puncture",
+      "pcRvu": 2.2,
+      "tcRvu": 0,
+      "globalRvu": 2.2,
+      "defaultAeTitle": "FL LUMBAR PUNCTURE",
+      "modality": "FL",
+      "bodyPart": "Spine-L",
+      "protocol": "Procedures",
+      "workRvu": 1.69,
+      "facPeRvu": 0.33,
+      "mpRvu": 0.18
+    },
+    "62329": {
+      "cpt": "62329",
+      "description": "Therapeutic Lumbar Puncture",
+      "pcRvu": 2.78,
+      "tcRvu": 0,
+      "globalRvu": 2.78,
+      "defaultAeTitle": "FL LUMBAR PUNCTURE",
+      "modality": "FL",
+      "bodyPart": "Spine-L",
+      "protocol": "Procedures",
+      "workRvu": 1.98,
+      "facPeRvu": 0.45,
+      "mpRvu": 0.35
+    },
     "70010": {
       "cpt": "70010",
       "description": "Contrast x-ray of brain",
