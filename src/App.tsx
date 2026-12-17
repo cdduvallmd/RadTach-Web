@@ -360,7 +360,7 @@ function RadTachInner() {
 
   // Orphaned session recovery state — auto-recover on login; toast displays results.
   const [recoveryChecked, setRecoveryChecked] = useState(false);
-  const [recoveredSessions, setRecoveredSessions] = useState<Array<{ sessionId: string; date: string; studies: number; duration: string; orphan: { id: string; [key: string]: any } }>>([]);
+  const [recoveredSessions, setRecoveredSessions] = useState<Array<{ sessionId: string; date: string; studies: number; duration: string; stopDateTime?: string; epicStartGuess?: string; epicAskable?: boolean; orphan: { id: string; [key: string]: any } }>>([]);
   const [failedRecoveries, setFailedRecoveries] = useState<Array<{ sessionId: string; date: string; reason: string; orphan: { id: string; [key: string]: any } }>>([]);
   const [recoveryToastDismissed, setRecoveryToastDismissed] = useState(false);
 
@@ -1127,9 +1127,14 @@ function RadTachInner() {
         // Filter out false positives: sessions with pending endSession in IDB
         const realOrphans: typeof orphans = [];
         for (const s of orphans) {
+          // A session started while recovery runs is live, not crashed (Clyde 261216 #6).
+          if (s.id === localSessionKeyRef.current) continue;
           const pending = await hasPendingEndSession(s.id);
           if (!pending) realOrphans.push(s);
         }
+        // Oldest first, so an earlier crash is closed before a later one's Epic
+        // start total is guessed (Clyde 261216 #4).
+        realOrphans.sort((a, b) => String(a.startDateTime ?? '').localeCompare(String(b.startDateTime ?? '')));
         if (realOrphans.length === 0) { setRecoveryChecked(true); return; }
 
         // Process each orphan: reconstruct → transactional recover → record result
@@ -1149,7 +1154,9 @@ function RadTachInner() {
         // doc) and as a UX cue (visible reset tells the rad to start a new
         // session before tapping anything). Only touch it on success; a
         // failed recovery keeps the flag intact so retry can still land.
-        if (succeeded.length > 0) {
+        // Not if a new session has already started: this write would land after
+        // its sessionActive=true and leave Sidecar waiting (12/16 miss).
+        if (succeeded.length > 0 && localSessionKeyRef.current === null) {
           try { await firestoreService.writeSessionStatus(currentUser.uid, false); } catch { /* non-fatal */ }
         }
 
@@ -1179,7 +1186,7 @@ function RadTachInner() {
   const recoverOneOrphan = async (
     orphan: { id: string; [key: string]: any },
   ): Promise<
-    | { kind: 'success'; entry: { sessionId: string; date: string; studies: number; duration: string; orphan: { id: string; [key: string]: any } } }
+    | { kind: 'success'; entry: { sessionId: string; date: string; studies: number; duration: string; stopDateTime?: string; epicStartGuess?: string; epicAskable?: boolean; orphan: { id: string; [key: string]: any } } }
     | { kind: 'failure'; entry: { sessionId: string; date: string; reason: string; orphan: { id: string; [key: string]: any } } }
   > => {
     if (!currentUser) return { kind: 'failure', entry: { sessionId: orphan.id, date: 'Unknown', reason: 'Not signed in', orphan } };
@@ -1208,10 +1215,69 @@ function RadTachInner() {
         }
       }
       clearLocalEvents(orphan.id).catch(() => {});
-      return { kind: 'success', entry: { sessionId: orphan.id, date: dateLabel, studies: (reconstructed as any).studiesCompleted ?? 0, duration: formatDurationSec((reconstructed as any).totalSessionTime ?? 0), orphan } };
+      const stopDateTime = reconstructed.stopDateTime;
+      // Epic boxes only for a session that started and ended today: Epic's
+      // running total says nothing about an earlier day, and a session that
+      // crossed midnight can't be split without its pre-midnight total
+      // (Clyde 261216 #2, #3).
+      const today = dateOf(new Date());
+      const epicAskable = typeof orphan.startDateTime === 'string' && localDate(orphan.startDateTime) === today
+        && !!stopDateTime && localDate(stopDateTime) === today;
+      const epicStartGuess = epicAskable ? await guessEpicStart(orphan).catch(() => '') : '';
+      return { kind: 'success', entry: { sessionId: orphan.id, date: dateLabel, studies: (reconstructed as any).studiesCompleted ?? 0, duration: formatDurationSec((reconstructed as any).totalSessionTime ?? 0), stopDateTime, epicStartGuess, epicAskable, orphan } };
     } catch (err) {
       return { kind: 'failure', entry: { sessionId: orphan.id, date: dateLabel, reason: err instanceof Error ? err.message : String(err), orphan } };
     }
+  };
+
+  // Midnight Protection for a recovered session (owner, 2026-12-16): Epic's total
+  // at its start, best guess — the previous same-day session's end total, or 0
+  // if it was the day's first ('' if that session has no end total). A crashed
+  // session never saved its own start total (that's written at Stop).
+  const guessEpicStart = async (orphan: { id: string; startDateTime?: unknown }): Promise<string> => {
+    if (!currentUser || typeof orphan.startDateTime !== 'string') return '';
+    const start = orphan.startDateTime;
+    const recent = await firestoreService.getRecentSessions(currentUser.uid, 10);
+    // The latest same-day session that started before this one (ended or not,
+    // skipping ones with no studies). Without an end total, the start is
+    // unknown: '' makes the rad enter it (Clyde 261216 #4, #8).
+    const prev = recent
+      .filter(r => r.id !== orphan.id && typeof r.startDateTime === 'string' && r.startDateTime < start
+        && localDate(r.startDateTime) === localDate(start) && r.studiesCompleted !== 0)
+      .sort((a, b) => String(b.startDateTime).localeCompare(String(a.startDateTime)))[0];
+    if (!prev) return '0';
+    return typeof prev.epicEndTotal === 'number' ? String(prev.epicEndTotal) : '';
+  };
+
+  // Save the Epic totals entered in the recovery toast: same math as Stop
+  // (computeEpicRVU), written to the recovered session — recovery is that
+  // session's writer. The next Start's baseline prefills from epicEndTotal; a
+  // baseline box already open is filled now. Returns error text, or null.
+  const saveRecoveredEpic = async (sessionId: string, start: string, now: string): Promise<string | null> => {
+    const entry = recoveredSessions.find(s => s.sessionId === sessionId);
+    if (!entry || !currentUser) return 'Session not found';
+    if (!entry.epicAskable) return 'Not available for this session';
+    if (start.trim() === '') return 'Enter Epic’s total at this session’s start';
+    // Started and ended today (epicAskable), so no midnight crossing.
+    const epic = computeEpicRVU({ baseline: start, preMidnight: '', end: now, crossed: false });
+    if (epic.verifiedRVU === null) return epic.negative ? 'Epic now is below Epic at start' : 'Enter Epic’s current total';
+    const num = (v: string) => (v.trim() !== '' && Number.isFinite(parseFloat(v)) ? parseFloat(v) : null);
+    // Direct write (no offline buffer): don't hang the button offline (Clyde 261216 #7).
+    const write = firestoreService.updateSession(currentUser.uid, sessionId, {
+      verifiedRVU: epic.verifiedRVU,
+      epicBaselineTotal: num(start),
+      epicEndTotal: num(now),
+    });
+    const timedOut = await Promise.race([write.then(() => false), new Promise<boolean>(r => setTimeout(() => r(true), 10000))]);
+    if (timedOut) return 'No connection yet — it will save when back online; check the Daily report';
+    // A session started after this one (e.g. right after the crash, before
+    // recovery finished) starts from this total: fill and open its baseline
+    // box (Clyde 261216 #1, #10).
+    if (isSessionActive && sessionStartDateTime && entry.stopDateTime && sessionStartDateTime > entry.stopDateTime) {
+      setEpicBaseline(b => (b.trim() ? b : now.trim()));
+      setEpicPanel(p => p ?? 'baseline');
+    }
+    return null;
   };
 
   // Toast actions — user-initiated post-recovery.
@@ -1222,6 +1288,8 @@ function RadTachInner() {
     try {
       const discardData = reconstructSessionData(entry.orphan, [], cptDatabase?.year ?? null);
       (discardData as any).notes = { tags: ['No Comment'], description: '(discarded — incomplete session)' };
+      // A discarded session carries no Epic RVU, even if one was saved from the toast (Clyde 261216 #5).
+      Object.assign(discardData, { verifiedRVU: null, epicBaselineTotal: null, epicEndTotal: null, epicCombinedEntered: null });
       // Overwrite the just-recovered doc with zeroed data (endTime already set from recovery).
       await firestoreService.endSession(currentUser.uid, entry.orphan.id, discardData);
     } catch { /* non-fatal; the recovery already succeeded and closed the orphan */ }
@@ -4590,6 +4658,8 @@ function RadTachInner() {
           }}
           onDiscard={handleDiscardRecovered}
           onRetry={handleRetryFailed}
+          askEpic={midnightProtection}
+          onSaveEpic={saveRecoveredEpic}
         />
       )}
     </div>
